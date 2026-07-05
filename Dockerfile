@@ -1,16 +1,15 @@
-# Use the Python base image
-FROM python:3.9-slim
+FROM python:3.13-slim
 
-# Set the working directory inside the container
+ENV PYTHONDONTWRITEBYTECODE=1
+ENV PYTHONUNBUFFERED=1
+
 WORKDIR /app
 
-# Copy the necessary files to the bot container
-COPY bot.py /app
-COPY requirements.txt /app
-COPY locales /app/locales
+COPY requirements.txt ./
+RUN python -m pip install --upgrade pip \
+    && pip install --no-cache-dir -r requirements.txt
 
-# Install dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+COPY bot.py ./
+COPY locales ./locales
 
-# Default command to run the bot when the container starts
 CMD ["python", "bot.py"]

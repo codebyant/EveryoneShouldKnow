@@ -1,10 +1,10 @@
 ## Locales
 
-By default, the bot will use the English locale, and have the portuguese locale available as an alternative.
+By default, the bot uses the English locale and ships with Brazilian Portuguese as an alternative.
 
-If you want to use a different locale, you can create a new file in the `locales` folder with the name of the locale you want to use, and then set the `BOT_LOCALE` environment variable to the name of the locale you want to use.
+To add another locale, create a new JSON file in the `locales` folder and set `BOT_LOCALE` to that file name without changing the extension.
 
-The locale file must be a JSON file with the following structure as an example:
+Use `en_US.json` as the source of truth. Your custom locale should keep the same keys:
 
 ```json
 {
@@ -14,14 +14,19 @@ The locale file must be a JSON file with the following structure as an example:
   "user_moved_to_channel": "{member} left {old_channel} and went to {new_channel}",
   "leaderboard_title": "Entry Leaderboard:",
   "leaderboard_entry": "{position}. {name}: {count} times",
+  "leaderboard_empty": "There is no activity recorded yet.",
   "toggle_enabled": "Functionality to send a message when someone enters a call is now enabled.",
   "toggle_disabled": "Functionality to send a message when someone enters a call is now disabled.",
+  "missing_manage_guild_permission": "You need the Manage Server permission to use this command.",
   "help_title": "Hello, {author}! Here's the list of available commands:",
   "help_leaders": "/leaders - Shows how many times each user entered calls.",
+  "help_stats": "/stats - Shows your stats or another member's stats.",
   "help_toggle": "/toggle - Turns on/off the functionality of sending a message when someone enters a call.",
-  "help_help": "/help - Get a list of commands."
+  "help_help": "/help - Get a list of commands.",
+  "stats_scope": "Tracking {count} monitored voice channel(s).",
+  "stats_message": "{member} joined monitored voice channels {count} time(s). Last activity: {last_call_time}.",
+  "stats_empty": "No call activity recorded yet for {member}.",
+  "stats_never": "never"
 }
 
 ```
-
-[NOTE] Keep an eye on the `en_US.json` file, as it could be updated in the future and you might need to update your locale file.

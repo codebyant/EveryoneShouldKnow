@@ -1,170 +1,413 @@
-import discord
-from discord.ext import commands
-from discord_slash import SlashCommand
-from datetime import datetime, timedelta
-import operator
+from __future__ import annotations
+
+import logging
 import os
-import json
-from dotenv import load_dotenv
 import sqlite3
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
 
-# Load environment variables
-load_dotenv()
+import discord
+from discord import app_commands
+from discord.ext import commands
+from dotenv import load_dotenv
 
-intents = discord.Intents.default()
-intents.voice_states = True
-intents.members = True
 
-client = commands.Bot(command_prefix=None, intents=intents)
-slash = SlashCommand(client)
+BASE_DIR = Path(__file__).resolve().parent
+LOCALES_DIR = BASE_DIR / "locales"
 
-# Load locales
-def load_locale(lang=None):
-    if not lang:
-        lang = os.getenv('BOT_LOCALE', 'en_US')
-    
+
+def parse_channel_id(value: str, env_name: str) -> int:
     try:
-        with open(f'locales/{lang}.json', 'r', encoding='utf-8') as f:
-            return json.load(f)
+        return int(value)
+    except ValueError as exc:
+        raise ValueError(f"{env_name} must be a valid Discord channel ID.") from exc
+
+
+def str_to_bool(value: str | None, default: bool = False) -> bool:
+    if value is None:
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def parse_channel_ids() -> set[int]:
+    channel_ids: set[int] = set()
+
+    for index in range(1, 11):
+        value = os.getenv(f"CHANNEL_{index}")
+        if not value:
+            continue
+        channel_ids.add(parse_channel_id(value, f"CHANNEL_{index}"))
+
+    extra_channels = os.getenv("MONITORED_CHANNEL_IDS", "")
+    for raw_channel_id in extra_channels.split(","):
+        candidate = raw_channel_id.strip()
+        if candidate:
+            channel_ids.add(parse_channel_id(candidate, "MONITORED_CHANNEL_IDS"))
+
+    return channel_ids
+
+
+def load_locale(language_code: str) -> dict[str, str]:
+    locale_path = LOCALES_DIR / f"{language_code}.json"
+    fallback_path = LOCALES_DIR / "en_US.json"
+
+    try:
+        return json.loads(locale_path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        # Fallback to English if locale file not found
-        with open('locales/en_US.json', 'r', encoding='utf-8') as f:
-            return json.load(f)
+        return json.loads(fallback_path.read_text(encoding="utf-8"))
 
-# Load locale from environment variable
-locale = load_locale()
 
-# Connect to SQLite database
-conn = sqlite3.connect('bot_database.db')
-cursor = conn.cursor()
+@dataclass(slots=True)
+class Settings:
+    token: str
+    notification_channel_id: int
+    monitored_channel_ids: set[int]
+    locale_code: str
+    rich_presence: str
+    activity_type: str
+    show_log: bool
+    mention_everyone_on_empty_channel: bool
+    database_path: Path
 
-# Create users table if it doesn't exist
-cursor.execute('''
-    CREATE TABLE IF NOT EXISTS users (
-        id INTEGER PRIMARY KEY,
-        name TEXT,
-        entry_count INTEGER DEFAULT 0,
-        last_call_time TIMESTAMP
-    )
-''')
+    @classmethod
+    def from_env(cls) -> "Settings":
+        load_dotenv()
 
-conn.commit()
+        token = os.getenv("DISCORD_BOT_TOKEN")
+        notification_channel = os.getenv("NOTIFICATION_CHANNEL")
 
-# Dictionary of messages per channel
-channel_messages = {}
-for i in range(1, 11):  # Limit of 10 channels
-    channel_env = f'CHANNEL_{i}'
-    channel_id = os.getenv(channel_env)
-    if channel_id:
-        channel_messages[channel_id] = locale["user_in_channel"].format(member="{member.name}", channel="{channel_name}")
-    else:
-        break  # Stop the loop if there are no more defined channels
+        if not token:
+            raise ValueError(
+                "DISCORD_BOT_TOKEN is required. Create a .env file before starting the bot."
+            )
 
-# Variable to control the state of sending messages when someone enters a call
-send_message_enabled = True
+        if not notification_channel:
+            raise ValueError(
+                "NOTIFICATION_CHANNEL is required. Set the channel that will receive notifications."
+            )
 
-# Check if logs should be displayed
-show_log = os.getenv('SHOW_LOG', 'false').lower() == 'true'
+        monitored_channel_ids = parse_channel_ids()
+        if not monitored_channel_ids:
+            raise ValueError(
+                "At least one monitored voice channel is required. "
+                "Set CHANNEL_1 or MONITORED_CHANNEL_IDS in the .env file."
+            )
 
-@client.event
-async def on_ready():
-    rich_presence = os.getenv('RICH_PRESENCE', 'Katchau!')
-    activity = os.getenv('ACTIVITY', 'playing').lower()
-    activity_type = discord.ActivityType.playing
-    if activity == 'listening':
-        activity_type = discord.ActivityType.listening
-    elif activity == 'watching':
-        activity_type = discord.ActivityType.watching
-    elif activity == 'streaming':
-        activity_type = discord.ActivityType.streaming
-    await client.change_presence(status=discord.Status.online, activity=discord.Activity(name=rich_presence, type=activity_type))
-    print('Bot online!')
-    print(f'Connected as {client.user.name}')
-    print('------')
+        return cls(
+            token=token,
+            notification_channel_id=parse_channel_id(
+                notification_channel, "NOTIFICATION_CHANNEL"
+            ),
+            monitored_channel_ids=monitored_channel_ids,
+            locale_code=os.getenv("BOT_LOCALE", "en_US"),
+            rich_presence=os.getenv("RICH_PRESENCE", "Katchau!"),
+            activity_type=os.getenv("ACTIVITY", "playing").lower(),
+            show_log=str_to_bool(os.getenv("SHOW_LOG"), default=False),
+            mention_everyone_on_empty_channel=str_to_bool(
+                os.getenv("MENTION_EVERYONE_ON_EMPTY_CHANNEL"), default=True
+            ),
+            database_path=BASE_DIR / os.getenv("DATABASE_PATH", "bot_database.db"),
+        )
 
-@client.event
-async def on_voice_state_update(member, before, after):
-    global send_message_enabled
 
-    if not send_message_enabled:
+class StatsRepository:
+    def __init__(self, database_path: Path) -> None:
+        self.connection = sqlite3.connect(database_path)
+        self.connection.row_factory = sqlite3.Row
+        self._ensure_schema()
+
+    def _ensure_schema(self) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    entry_count INTEGER NOT NULL DEFAULT 0,
+                    last_call_time TEXT
+                )
+                """
+            )
+
+    def record_entry(self, member: discord.Member) -> None:
+        now = datetime.now(UTC).isoformat(timespec="seconds")
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO users (id, name, entry_count, last_call_time)
+                VALUES (?, ?, 1, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    entry_count = users.entry_count + 1,
+                    last_call_time = excluded.last_call_time
+                """,
+                (member.id, member.display_name, now),
+            )
+
+    def get_leaderboard(self, limit: int = 10) -> list[sqlite3.Row]:
+        cursor = self.connection.execute(
+            """
+            SELECT id, name, entry_count, last_call_time
+            FROM users
+            ORDER BY entry_count DESC, last_call_time DESC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        return cursor.fetchall()
+
+    def get_user_stats(self, user_id: int) -> sqlite3.Row | None:
+        cursor = self.connection.execute(
+            """
+            SELECT id, name, entry_count, last_call_time
+            FROM users
+            WHERE id = ?
+            """,
+            (user_id,),
+        )
+        return cursor.fetchone()
+
+    def close(self) -> None:
+        self.connection.close()
+
+
+class EveryoneShouldKnowBot(commands.Bot):
+    def __init__(self, settings: Settings, locale: dict[str, str], repository: StatsRepository):
+        intents = discord.Intents.default()
+        intents.voice_states = True
+        intents.members = True
+
+        super().__init__(command_prefix=commands.when_mentioned, intents=intents)
+
+        self.settings = settings
+        self.locale = locale
+        self.repository = repository
+        self.send_message_enabled = True
+        self.logger = logging.getLogger("esk")
+
+    async def setup_hook(self) -> None:
+        self.tree.add_command(leaders)
+        self.tree.add_command(toggle_notifications)
+        self.tree.add_command(help_command)
+        self.tree.add_command(stats)
+        await self.tree.sync()
+
+    async def close(self) -> None:
+        self.repository.close()
+        await super().close()
+
+    async def on_ready(self) -> None:
+        await self.change_presence(
+            status=discord.Status.online,
+            activity=self._build_activity(),
+        )
+
+        self.logger.info("Bot online as %s", self.user)
+        self.logger.info("Monitoring %s voice channel(s)", len(self.settings.monitored_channel_ids))
+
+    async def on_voice_state_update(
+        self,
+        member: discord.Member,
+        before: discord.VoiceState,
+        after: discord.VoiceState,
+    ) -> None:
+        if member.bot or not self.send_message_enabled:
+            return
+
+        if before.channel == after.channel:
+            return
+
+        before_channel = before.channel
+        after_channel = after.channel
+        monitors = self.settings.monitored_channel_ids
+
+        was_monitored = before_channel is not None and before_channel.id in monitors
+        is_monitored = after_channel is not None and after_channel.id in monitors
+
+        if not was_monitored and not is_monitored:
+            return
+
+        notification_channel = self.get_channel(self.settings.notification_channel_id)
+        if not isinstance(notification_channel, discord.abc.Messageable):
+            self.logger.warning(
+                "Notification channel %s is not available.",
+                self.settings.notification_channel_id,
+            )
+            return
+
+        if is_monitored and before_channel != after_channel:
+            self.repository.record_entry(member)
+
+        if is_monitored and after_channel is not None:
+            if was_monitored and before_channel is not None:
+                await notification_channel.send(
+                    self.locale["user_moved_to_channel"].format(
+                        member=member.display_name,
+                        old_channel=before_channel.name,
+                        new_channel=after_channel.name,
+                    )
+                )
+            elif len(after_channel.members) == 1:
+                await notification_channel.send(self._build_empty_channel_message(member))
+            else:
+                await notification_channel.send(
+                    self.locale["user_in_channel"].format(
+                        member=member.display_name,
+                        channel=after_channel.name,
+                    )
+                )
+            return
+
+        if was_monitored and before_channel is not None:
+            await notification_channel.send(
+                self.locale["user_left_channel"].format(
+                    member=member.display_name,
+                    channel=before_channel.name,
+                )
+            )
+
+    def _build_activity(self) -> discord.BaseActivity:
+        activity_map: dict[str, discord.ActivityType] = {
+            "playing": discord.ActivityType.playing,
+            "listening": discord.ActivityType.listening,
+            "watching": discord.ActivityType.watching,
+            "streaming": discord.ActivityType.streaming,
+            "competing": discord.ActivityType.competing,
+        }
+
+        activity_type = activity_map.get(self.settings.activity_type, discord.ActivityType.playing)
+        if activity_type is discord.ActivityType.playing:
+            return discord.Game(name=self.settings.rich_presence)
+
+        return discord.Activity(name=self.settings.rich_presence, type=activity_type)
+
+    def _build_empty_channel_message(self, member: discord.Member) -> str:
+        base_message = self.locale["user_joined_call"].format(member=member.mention)
+        if self.settings.mention_everyone_on_empty_channel:
+            return base_message
+        return base_message.replace(" @everyone", "").replace("@everyone", "").strip()
+
+
+def command_channel_scope(bot: EveryoneShouldKnowBot) -> str:
+    channel_count = len(bot.settings.monitored_channel_ids)
+    return bot.locale["stats_scope"].format(count=channel_count)
+
+
+@app_commands.command(
+    name="leaders",
+    description="Show the ranking of users who joined monitored voice channels the most.",
+)
+async def leaders(interaction: discord.Interaction) -> None:
+    bot = interaction.client
+    assert isinstance(bot, EveryoneShouldKnowBot)
+
+    leaderboard = bot.repository.get_leaderboard()
+
+    if not leaderboard:
+        await interaction.response.send_message(bot.locale["leaderboard_empty"], ephemeral=True)
         return
 
-    if before.channel == after.channel:
-        return  # Ignore updates that don't involve channel changes
+    lines = [bot.locale["leaderboard_title"], command_channel_scope(bot), ""]
+    for position, row in enumerate(leaderboard, start=1):
+        lines.append(
+            bot.locale["leaderboard_entry"].format(
+                position=position,
+                name=row["name"],
+                count=row["entry_count"],
+            )
+        )
 
-    notification_channel_id = os.getenv('NOTIFICATION_CHANNEL')
-    if not notification_channel_id:
+    await interaction.response.send_message("\n".join(lines))
+
+
+@app_commands.command(
+    name="toggle",
+    description="Enable or disable call notifications for the monitored channels.",
+)
+@app_commands.default_permissions(manage_guild=True)
+async def toggle_notifications(interaction: discord.Interaction) -> None:
+    bot = interaction.client
+    assert isinstance(bot, EveryoneShouldKnowBot)
+
+    if interaction.guild and not interaction.user.guild_permissions.manage_guild:
+        await interaction.response.send_message(
+            bot.locale["missing_manage_guild_permission"],
+            ephemeral=True,
+        )
         return
-    
-    channel = client.get_channel(int(notification_channel_id))
-    if not channel:
-        return
 
-    # User joined a voice channel
-    if after.channel:
-        if len(after.channel.members) == 1:
-            # First person in the channel - mark with @everyone
-            await channel.send(locale["user_joined_call"].format(member=member.mention))
+    bot.send_message_enabled = not bot.send_message_enabled
+    status_key = "toggle_enabled" if bot.send_message_enabled else "toggle_disabled"
+    await interaction.response.send_message(bot.locale[status_key], ephemeral=True)
 
-            # Update entry count and last call time in the database
-            cursor.execute('''
-                INSERT OR REPLACE INTO users (id, name, entry_count, last_call_time)
-                VALUES (?, ?, COALESCE((SELECT entry_count FROM users WHERE id = ?) + 1, 1), ?)
-            ''', (member.id, member.name, member.id, datetime.now()))
-            conn.commit()
 
-            if show_log:
-                print(f"{member.name} entered a channel.")
-        else:
-            # Other people joining - just show channel info
-            await channel.send(locale["user_in_channel"].format(member=member.name, channel=after.channel.name))
-    
-    # User left a voice channel
-    if before.channel and not after.channel:
-        await channel.send(locale["user_left_channel"].format(member=member.name, channel=before.channel.name))
-    
-    # User moved between channels
-    if before.channel and after.channel and before.channel != after.channel:
-        await channel.send(locale["user_moved_to_channel"].format(
-            member=member.name, 
-            old_channel=before.channel.name, 
-            new_channel=after.channel.name
-        ))
-        
-        if show_log:
-            print(f"{member.name} was moved from {before.channel.name} to {after.channel.name}")
+@app_commands.command(
+    name="help",
+    description="Show the available slash commands and what each one does.",
+)
+async def help_command(interaction: discord.Interaction) -> None:
+    bot = interaction.client
+    assert isinstance(bot, EveryoneShouldKnowBot)
 
-@slash.slash(name="leaders", description="Shows how many times each user entered calls.")
-async def leaders(ctx):
-    cursor.execute('SELECT id, name, entry_count FROM users ORDER BY entry_count DESC LIMIT 10')
-    leaderboard = cursor.fetchall()
-    leaderboard_text = locale["leaderboard_title"] + "\n"
-    for idx, (user_id, name, count) in enumerate(leaderboard, start=1):
-        leaderboard_text += locale["leaderboard_entry"].format(position=idx, name=name, count=count) + "\n"
-    await ctx.send(content=leaderboard_text)
-    if show_log:
-        print('Leaderboard command executed.')
-
-@slash.slash(name="toggle", description="Turns on/off the functionality of sending a message when someone enters a call.")
-async def toggle_message(ctx):
-    global send_message_enabled
-    send_message_enabled = not send_message_enabled
-    status = locale["toggle_enabled"] if send_message_enabled else locale["toggle_disabled"]
-    await ctx.send(content=status)
-
-@slash.slash(name="help", description="Get a list of commands.")
-async def help(ctx):
-    commands = [
-        locale["help_leaders"],
-        locale["help_toggle"],
-        locale["help_help"]
+    commands_list = [
+        bot.locale["help_leaders"],
+        bot.locale["help_stats"],
+        bot.locale["help_toggle"],
+        bot.locale["help_help"],
     ]
-    command_list = "\n".join(commands)
-    await ctx.send(content=locale["help_title"].format(author=ctx.author.name) + "\n\n" + command_list)
+    body = "\n".join(commands_list)
+    message = bot.locale["help_title"].format(author=interaction.user.display_name)
+    await interaction.response.send_message(f"{message}\n\n{body}", ephemeral=True)
 
-# Load the bot token from environment variables
-TOKEN = os.getenv('DISCORD_BOT_TOKEN')
-if not TOKEN:
-    raise ValueError("Bot token not found. Make sure to set the DISCORD_BOT_TOKEN environment variable.")
 
-client.run(TOKEN)
+@app_commands.command(
+    name="stats",
+    description="Show your call stats or the stats for another member.",
+)
+@app_commands.describe(member="Optional member to inspect")
+async def stats(
+    interaction: discord.Interaction,
+    member: discord.Member | None = None,
+) -> None:
+    bot = interaction.client
+    assert isinstance(bot, EveryoneShouldKnowBot)
+
+    target = member or interaction.user
+    row = bot.repository.get_user_stats(target.id)
+    if row is None:
+        await interaction.response.send_message(
+            bot.locale["stats_empty"].format(member=target.display_name),
+            ephemeral=True,
+        )
+        return
+
+    last_call_time = row["last_call_time"] or bot.locale["stats_never"]
+    message = bot.locale["stats_message"].format(
+        member=row["name"],
+        count=row["entry_count"],
+        last_call_time=last_call_time,
+    )
+    await interaction.response.send_message(message, ephemeral=True)
+
+
+def configure_logging(enabled: bool) -> None:
+    level = logging.INFO if enabled else logging.WARNING
+    logging.basicConfig(
+        level=level,
+        format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
+    )
+
+
+def main() -> None:
+    settings = Settings.from_env()
+    configure_logging(settings.show_log)
+    locale = load_locale(settings.locale_code)
+    repository = StatsRepository(settings.database_path)
+    bot = EveryoneShouldKnowBot(settings, locale, repository)
+    bot.run(settings.token, log_handler=None)
+
+
+if __name__ == "__main__":
+    main()
