@@ -8,6 +8,7 @@ __pycache__/
 venv/
 env/
 .env
+.venv/
 
 # Log files
 *.log
@@ -16,8 +17,10 @@ env/
 *.db
 *.sqlite3
 
-# Environment variables file
-.env
+# Tooling caches
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
 
 # IDE and editor files
 .vscode/

@@ -1,94 +1,109 @@
 <p align="center">
-  <img src="https://i.ibb.co/tDtzDYn/esk.png" alt="Everyone Should Know Logo" border="0">
+  <img src="https://i.ibb.co/tDtzDYn/esk.png" alt="Everyone Should Know Logo">
 </p>
-
-<br>
-
-<details>
-<summary>Versão em Português</summary>
-
-# Bot de Notificação de Chamadas do Discord
-
-Este é um bot do Discord projetado para notificar os usuários quando alguém entra em um canal de voz. Ele também mantém um registro de quantas vezes cada usuário entrou em chamadas.
-
-## Funcionalidades
-
-- Envia uma mensagem quando alguém entra em um canal de voz vazio
-- Mantém um registro de quantas vezes cada usuário entrou em chamadas
-- Exibe um placar dos usuários que mais entraram em chamadas
-- Permite ativar/desativar as notificações de entrada em chamadas
-
-## Comandos
-
-- `/leaders`: Mostra quantas vezes cada usuário entrou em chamadas (top 10)
-- `/toggle`: Ativa/desativa a funcionalidade de enviar mensagens quando alguém entra em uma chamada
-- `/help`: Exibe a lista de comandos disponíveis
-
-## Configuração
-
-1. Clone este repositório
-2. Crie um arquivo `.env` baseado no `.env.exemple` e preencha com suas informações:
-   - `DISCORD_BOT_TOKEN`: Token do seu bot do Discord
-   - `CHANNEL_X`: IDs dos canais que o bot deve monitorar (até 10 canais)
-   - `NOTIFICATION_CHANNEL`: ID do canal onde as notificações serão enviadas
-3. Instale as dependências: `pip install -r requirements.txt`
-4. Execute o bot: `python bot.py`
-
-## Uso com Docker
-
-1. Construa a imagem Docker: `docker build -t discord-call-bot .`
-2. Execute o contêiner: `docker run -d --env-file .env discord-call-bot`
-
-## Contribuições
-
-Contribuições são bem-vindas! Sinta-se à vontade para abrir issues ou enviar pull requests.
-
-## Licença
-
-Este projeto está licenciado sob a Licença MIT. A Licença MIT é uma licença de software permissiva que permite o uso, cópia, modificação e distribuição do software, desde que o aviso de direitos autorais e a permissão sejam incluídos em todas as cópias ou partes substanciais do software. Esta licença não oferece garantias e os autores ou detentores dos direitos autorais não são responsáveis por quaisquer reivindicações, danos ou outras responsabilidades decorrentes do uso do software.
-
-</details>
-
----
-
-<br>
 
 # Everyone Should Know
 
-This Discord bot is designed to notify users when someone enters a voice channel. It also keeps a record of how many times each user has entered calls.
+Discord bot that notifies a text channel when someone joins monitored voice channels and keeps a lightweight SQLite history of voice activity.
+
+## What changed in this refresh
+
+- Migrated from the legacy `discord-py-slash-command` stack to modern `discord.py` application commands
+- Fixed monitored-channel filtering so `CHANNEL_X` is actually respected
+- Added `/stats` for per-member activity lookup
+- Cleaned locale files and setup docs
+- Simplified dependencies and modernized the Docker image
 
 ## Features
 
-- Sends a message when someone enters an empty voice channel
-- Keeps a record of how many times each user has entered calls
-- Displays a leaderboard of users who have entered calls the most
-- Allows enabling/disabling call entry notifications
+- Sends a notification when someone joins a monitored voice channel
+- Optionally pings `@everyone` when the first person enters an empty monitored channel
+- Tracks monitored voice joins in SQLite
+- Persists the `/toggle` state across restarts
+- Exposes `/leaders`, `/stats`, `/toggle`, and `/help`
+- Supports English and Brazilian Portuguese locales
 
 ## Commands
 
-- `/leaders`: Shows how many times each user has entered calls (top 10)
-- `/toggle`: Enables/disables the functionality of sending messages when someone enters a call
-- `/help`: Displays the list of available commands
+- `/leaders`: shows the top members by monitored voice joins
+- `/stats [member]`: shows stats for you or another member
+- `/toggle`: enables or disables notifications
+- `/help`: shows the command list
+
+`/toggle` requires the `Manage Server` permission.
+Moving between monitored voice channels does not increase the leaderboard.
 
 ## Setup
 
-1. Clone this repository
-2. Create a `.env` file based on `.env.exemple` and fill it with your information:
-   - `DISCORD_BOT_TOKEN`: Your Discord bot token
-   - `CHANNEL_X`: IDs of the channels the bot should monitor (up to 10 channels)
-   - `NOTIFICATION_CHANNEL`: ID of the channel where notifications will be sent
-3. Install dependencies: `pip install -r requirements.txt`
-4. Run the bot: `python bot.py`
+1. Create a Discord application and bot in the Discord Developer Portal.
+2. Enable the `Server Members Intent` in the bot settings.
+3. Invite the bot to your server with the `applications.commands`, `Send Messages`, and `View Channels` permissions.
+4. Copy `.env.example` to `.env`.
+5. Fill in at least these values:
+   - `DISCORD_BOT_TOKEN`
+   - `NOTIFICATION_CHANNEL`
+   - `CHANNEL_1` or `MONITORED_CHANNEL_IDS`
+6. Install dependencies:
 
-## Using with Docker
+```bash
+pip install -r requirements.txt
+```
 
-1. Build the Docker image: `docker build -t discord-call-bot .`
-2. Run the container: `docker run -d --env-file .env discord-call-bot`
+7. Run the bot:
 
-## Contributions
+```bash
+python bot.py
+```
 
-Contributions are welcome! Feel free to open issues or submit pull requests.
+## Environment variables
 
-## License
+| Variable | Required | Description |
+| --- | --- | --- |
+| `DISCORD_BOT_TOKEN` | Yes | Bot token from Discord |
+| `NOTIFICATION_CHANNEL` | Yes | Text channel that receives notifications |
+| `CHANNEL_1` ... `CHANNEL_10` | Yes* | Backward-compatible monitored voice channel IDs |
+| `MONITORED_CHANNEL_IDS` | No | Comma-separated alternative to `CHANNEL_X` |
+| `RICH_PRESENCE` | No | Presence text shown on the bot profile |
+| `ACTIVITY` | No | `playing`, `listening`, `watching`, `streaming`, or `competing` |
+| `BOT_LOCALE` | No | Locale file name, for example `en_US` or `pt_BR` |
+| `SHOW_LOG` | No | Enables info logging when `true` |
+| `MENTION_EVERYONE_ON_EMPTY_CHANNEL` | No | Controls `@everyone` when the first user joins |
+| `DATABASE_PATH` | No | SQLite file path, defaults to `bot_database.db` |
 
-This project is licensed under the MIT License. The MIT License is a permissive software license that allows for use, copying, modification, and distribution of the software, provided that the copyright notice and permission are included in all copies or substantial portions of the software. This license comes with no warranties, and the authors or copyright holders are not liable for any claims, damages, or other liabilities arising from the use of the software.
+\* You must define at least one monitored voice channel either through `CHANNEL_X` or `MONITORED_CHANNEL_IDS`.
+
+## Docker
+
+Build and run:
+
+```bash
+docker compose up -d --build
+```
+
+The compose file mounts `bot_database.db` so voice statistics survive container recreation.
+
+## Notes
+
+- Slash commands can take a minute to appear globally after the first startup.
+- Existing databases continue to work. User names are refreshed automatically as members interact again.
+- Notification on/off state is stored in SQLite.
+- CI and release now use only standard GitHub-hosted runners and GHCR publishing.
+
+## Portugues
+
+Bot para Discord que avisa em um canal de texto quando alguem entra em canais de voz monitorados e salva um historico simples em SQLite.
+
+### Funcionalidades
+
+- Envia notificacoes quando alguem entra em um canal de voz monitorado
+- Pode marcar `@everyone` quando a primeira pessoa entra em uma call vazia
+- Registra entradas em canais monitorados
+- Mantem o estado do `/toggle` mesmo apos reiniciar
+- Possui comandos `/leaders`, `/stats`, `/toggle` e `/help`
+
+### Configuracao rapida
+
+1. Copie `.env.example` para `.env`.
+2. Preencha `DISCORD_BOT_TOKEN`, `NOTIFICATION_CHANNEL` e pelo menos um `CHANNEL_X`.
+3. Rode `pip install -r requirements.txt`.
+4. Rode `python bot.py`.
