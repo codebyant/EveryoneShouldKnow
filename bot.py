@@ -130,6 +130,14 @@ class StatsRepository:
                 )
                 """
             )
+            self.connection.execute(
+                """
+                CREATE TABLE IF NOT EXISTS bot_settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                )
+                """
+            )
 
     def record_entry(self, member: discord.Member) -> None:
         now = datetime.now(UTC).isoformat(timespec="seconds")
@@ -165,9 +173,34 @@ class StatsRepository:
             FROM users
             WHERE id = ?
             """,
-            (user_id,),
-        )
+                (user_id,),
+            )
         return cursor.fetchone()
+
+    def get_notifications_enabled(self, default: bool = True) -> bool:
+        cursor = self.connection.execute(
+            """
+            SELECT value
+            FROM bot_settings
+            WHERE key = 'notifications_enabled'
+            """
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return default
+        return str_to_bool(row["value"], default=default)
+
+    def set_notifications_enabled(self, enabled: bool) -> None:
+        with self.connection:
+            self.connection.execute(
+                """
+                INSERT INTO bot_settings (key, value)
+                VALUES ('notifications_enabled', ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value = excluded.value
+                """,
+                ("true" if enabled else "false",),
+            )
 
     def close(self) -> None:
         self.connection.close()
@@ -184,7 +217,7 @@ class EveryoneShouldKnowBot(commands.Bot):
         self.settings = settings
         self.locale = locale
         self.repository = repository
-        self.send_message_enabled = True
+        self.send_message_enabled = repository.get_notifications_enabled(default=True)
         self.logger = logging.getLogger("esk")
 
     async def setup_hook(self) -> None:
@@ -206,6 +239,7 @@ class EveryoneShouldKnowBot(commands.Bot):
 
         self.logger.info("Bot online as %s", self.user)
         self.logger.info("Monitoring %s voice channel(s)", len(self.settings.monitored_channel_ids))
+        self.logger.info("Notifications enabled: %s", self.send_message_enabled)
 
     async def on_voice_state_update(
         self,
@@ -237,7 +271,8 @@ class EveryoneShouldKnowBot(commands.Bot):
             )
             return
 
-        if is_monitored and before_channel != after_channel:
+        joined_monitored_from_outside = is_monitored and not was_monitored
+        if joined_monitored_from_outside:
             self.repository.record_entry(member)
 
         if is_monitored and after_channel is not None:
@@ -250,7 +285,11 @@ class EveryoneShouldKnowBot(commands.Bot):
                     )
                 )
             elif len(after_channel.members) == 1:
-                await notification_channel.send(self._build_empty_channel_message(member))
+                await notification_channel.send(
+                    self.locale["user_joined_call_everyone"].format(member=member.mention)
+                    if self.settings.mention_everyone_on_empty_channel
+                    else self.locale["user_joined_call"].format(member=member.mention)
+                )
             else:
                 await notification_channel.send(
                     self.locale["user_in_channel"].format(
@@ -282,12 +321,6 @@ class EveryoneShouldKnowBot(commands.Bot):
             return discord.Game(name=self.settings.rich_presence)
 
         return discord.Activity(name=self.settings.rich_presence, type=activity_type)
-
-    def _build_empty_channel_message(self, member: discord.Member) -> str:
-        base_message = self.locale["user_joined_call"].format(member=member.mention)
-        if self.settings.mention_everyone_on_empty_channel:
-            return base_message
-        return base_message.replace(" @everyone", "").replace("@everyone", "").strip()
 
 
 def command_channel_scope(bot: EveryoneShouldKnowBot) -> str:
@@ -339,6 +372,7 @@ async def toggle_notifications(interaction: discord.Interaction) -> None:
         return
 
     bot.send_message_enabled = not bot.send_message_enabled
+    bot.repository.set_notifications_enabled(bot.send_message_enabled)
     status_key = "toggle_enabled" if bot.send_message_enabled else "toggle_disabled"
     await interaction.response.send_message(bot.locale[status_key], ephemeral=True)
 

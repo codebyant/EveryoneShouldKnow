@@ -1,5 +1,6 @@
 {
-  "user_joined_call": "{member} entrou na call! @everyone",
+  "user_joined_call": "{member} entrou na call.",
+  "user_joined_call_everyone": "{member} entrou na call! @everyone",
   "user_in_channel": "{member} entrou em {channel}",
   "user_left_channel": "{member} saiu de {channel}",
   "user_moved_to_channel": "{member} saiu de {old_channel} e foi para {new_channel}",

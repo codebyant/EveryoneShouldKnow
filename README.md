@@ -19,6 +19,7 @@ Discord bot that notifies a text channel when someone joins monitored voice chan
 - Sends a notification when someone joins a monitored voice channel
 - Optionally pings `@everyone` when the first person enters an empty monitored channel
 - Tracks monitored voice joins in SQLite
+- Persists the `/toggle` state across restarts
 - Exposes `/leaders`, `/stats`, `/toggle`, and `/help`
 - Supports English and Brazilian Portuguese locales
 
@@ -30,6 +31,7 @@ Discord bot that notifies a text channel when someone joins monitored voice chan
 - `/help`: shows the command list
 
 `/toggle` requires the `Manage Server` permission.
+Moving between monitored voice channels does not increase the leaderboard.
 
 ## Setup
 
@@ -84,7 +86,8 @@ The compose file mounts `bot_database.db` so voice statistics survive container 
 
 - Slash commands can take a minute to appear globally after the first startup.
 - Existing databases continue to work. User names are refreshed automatically as members interact again.
-- If you want cleaner release automation, the GitHub Actions release flow still deserves a second pass because it assumes external secrets and runners.
+- Notification on/off state is stored in SQLite.
+- CI and release now use only standard GitHub-hosted runners and GHCR publishing.
 
 ## Portugues
 
@@ -95,6 +98,7 @@ Bot para Discord que avisa em um canal de texto quando alguem entra em canais de
 - Envia notificacoes quando alguem entra em um canal de voz monitorado
 - Pode marcar `@everyone` quando a primeira pessoa entra em uma call vazia
 - Registra entradas em canais monitorados
+- Mantem o estado do `/toggle` mesmo apos reiniciar
 - Possui comandos `/leaders`, `/stats`, `/toggle` e `/help`
 
 ### Configuracao rapida
