@@ -87,7 +87,8 @@ The compose file mounts `bot_database.db` so voice statistics survive container 
 - Slash commands can take a minute to appear globally after the first startup.
 - Existing databases continue to work. User names are refreshed automatically as members interact again.
 - Notification on/off state is stored in SQLite.
-- CI and release now use only standard GitHub-hosted runners and GHCR publishing.
+- Pushes to `main` now publish Docker images to GHCR with `latest`, `main`, and `sha-*` tags.
+- Version tags like `v1.2.3` also create a GitHub release.
 
 ## Portugues
 
